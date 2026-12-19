@@ -21,10 +21,4 @@ Openwrt 25.12+ expected. Run the following command in your OpenWrt SSH terminal 
 
 *Login to router using SSH and run the following commands*
     
-    
     wget -qO- https://raw.githubusercontent.com/RandomDelta6/Jio-Router-LED-Configuration/refs/heads/main/installerscript.sh | sh
-
-    apk update 
-    apk add curl bash
-    apk upgrade
-    sh -c "$(curl -fsSL https://raw.githubusercontent.com/RandomDelta6/Jio-Router-LED-Configuration/refs/heads/main/installerscript.sh)"
