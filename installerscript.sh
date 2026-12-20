@@ -11,7 +11,6 @@ HOTPLUG="/etc/hotplug.d/block/99-internet-led-usb"
 DEFAULT_PORT="19876"
 USED_BLINK_COLORS=""
 
-# Read interactive input from /dev/tty when available, strip CR and outer spaces.
 read_tty() {
 	if [ -r /dev/tty ]; then
 		IFS= read -r ans </dev/tty || ans=""
@@ -24,17 +23,11 @@ read_tty() {
 ask_text() {
 	prompt="$1"
 	default="$2"
-	hint="${3:-}"
-	if [ -n "$hint" ]; then
-		printf "%s [%s] (%s): " "$prompt" "$default" "$hint" >&2
-	else
-		printf "%s [%s]: " "$prompt" "$default" >&2
-	fi
+	printf "%s [default %s]: " "$prompt" "$default" >&2
 	ans=$(read_tty)
 	[ -z "$ans" ] && printf "%s" "$default" || printf "%s" "$ans"
 }
 
-# Numbered menu where default_idx is used on empty input.
 ask_menu_idx() {
 	title="$1"
 	default_idx="$2"
@@ -71,14 +64,14 @@ ask_menu_idx() {
 
 color_to_idx() {
 	case "$1" in
-		red)    echo 0 ;;
-		green)  echo 1 ;;
-		blue)   echo 2 ;;
-		cyan)   echo 3 ;;
-		yellow) echo 4 ;;
+		red)           echo 0 ;;
+		green)         echo 1 ;;
+		blue)          echo 2 ;;
+		cyan)          echo 3 ;;
+		yellow)        echo 4 ;;
 		purple|violet) echo 5 ;;
-		white)  echo 6 ;;
-		*)      echo 0 ;;
+		white)         echo 6 ;;
+		*)             echo 0 ;;
 	esac
 }
 
@@ -97,8 +90,8 @@ idx_to_color() {
 
 is_blink_color_used() {
 	target="$1"
-	for c in $USED_BLINK_COLORS; do
-		[ "$c" = "$target" ] && return 0
+	for used_c in $USED_BLINK_COLORS; do
+		[ "$used_c" = "$target" ] && return 0
 	done
 	return 1
 }
@@ -115,13 +108,13 @@ ask_color_fixed() {
 	def_idx=$(color_to_idx "$default_color")
 	echo "$label" >&2
 	i=0
-	for c in red green blue cyan yellow purple white; do
+	for color_name in red green blue cyan yellow purple white; do
 		tag=""
 		[ "$i" -eq "$def_idx" ] && tag="$tag (default)"
-		if [ "$mode_hint" = "blink" ] && is_blink_color_used "$c"; then
+		if [ "$mode_hint" = "blink" ] && is_blink_color_used "$color_name"; then
 			tag="$tag [already used in blink]"
 		fi
-		printf "  %d) %s%s\n" "$i" "$c" "$tag" >&2
+		printf "  %d) %s%s\n" "$i" "$color_name" "$tag" >&2
 		i=$((i + 1))
 	done
 	while true; do
@@ -161,7 +154,7 @@ ask_hhmm() {
 	label="$1"
 	default="$2"
 	while true; do
-		val=$(ask_text "$label" "$default" "24h HH:MM, e.g. 23:30 or 05:30")
+		val=$(ask_text "$label" "$default")
 		case "$val" in
 			[0-9][0-9]:[0-9][0-9])
 				h=${val%:*}
@@ -180,7 +173,6 @@ ask_hhmm() {
 
 echo "Starting Unified LED Script Installation..."
 
-# 1. Role selection (0 = main, 1 = ap)
 role_sel=$(ask_menu_idx "Configure device role:" 0 "main" "ap")
 if [ "$role_sel" -eq 1 ]; then
 	ROLE="ap"
@@ -204,20 +196,19 @@ NOINT_COLOR="red";    NOINT_MODE="blink"
 NONE_COLOR="red";     NONE_MODE="solid"
 
 if [ "$ROLE" = "ap" ]; then
-	MAIN_IP=$(ask_text "Main unit IP address to mirror LED status and night mode from" "192.168.1.1" "IPv4 format, e.g. 192.168.1.1")
-	BROADCAST_PORT=$(ask_text "Main unit UDP broadcast port" "$DEFAULT_PORT" "UDP port 1-65535; must match main")
+	MAIN_IP=$(ask_text "Main unit IP address to mirror LED status and night mode from" "192.168.1.1")
+	BROADCAST_PORT=$(ask_text "Main unit UDP broadcast port" "$DEFAULT_PORT")
 	[ -z "$BROADCAST_PORT" ] && BROADCAST_PORT="$DEFAULT_PORT"
-	POLL_INTERVAL=$(ask_text "AP status timeout/poll fallback" "5" "seconds, integer >= 1")
+	POLL_INTERVAL=$(ask_text "AP status timeout/poll fallback" "5")
 	echo "Night mode is mirrored from the main unit UDP broadcast."
 else
-	BROADCAST_PORT=$(ask_text "UDP port to broadcast LED status and night mode" "$DEFAULT_PORT" "UDP port 1-65535; APs use this")
+	BROADCAST_PORT=$(ask_text "UDP port to broadcast LED status and night mode" "$DEFAULT_PORT")
 	[ -z "$BROADCAST_PORT" ] && BROADCAST_PORT="$DEFAULT_PORT"
 	NIGHT_START=$(ask_hhmm "Night mode start time" "23:30")
 	NIGHT_END=$(ask_hhmm "Night mode end time" "05:30")
-	PING_TARGET=$(ask_text "Ping target IP" "1.1.1.1" "IPv4 address, e.g. 1.1.1.1")
-	CHECK_INTERVAL=$(ask_text "Check interval" "5" "seconds, integer >= 1")
+	PING_TARGET=$(ask_text "Ping target IP" "1.1.1.1")
+	CHECK_INTERVAL=$(ask_text "Check interval" "5")
 
-	echo "Configure colors (0=red 1=green 2=blue 3=cyan 4=yellow 5=purple 6=white) and mode (1s on / 1s off):"
 	USB_MODE=$(ask_mode_fixed "USB tethering online mode" "solid")
 	USB_COLOR=$(ask_color_fixed "USB tethering online color" "blue" "$USB_MODE")
 	[ "$USB_MODE" = "blink" ] && mark_blink_color_used "$USB_COLOR"
@@ -243,7 +234,6 @@ else
 	[ "$NONE_MODE" = "blink" ] && mark_blink_color_used "$NONE_COLOR"
 fi
 
-# 2. Install packages via apk (OpenWrt 25.12+)
 if command -v apk >/dev/null 2>&1; then
 	echo "Updating apk index and installing dependencies..."
 	apk update || true
@@ -258,7 +248,6 @@ if command -v apk >/dev/null 2>&1; then
 	fi
 fi
 
-# 3. Persist configuration in UCI
 mkdir -p /etc/config
 cat << EOF > "$CFG"
 config settings 'main'
@@ -296,7 +285,6 @@ config state 'disconnected'
 	option mode '$NONE_MODE'
 EOF
 
-# 4. Hotplug rule for USB mass storage on main unit
 if [ "$ROLE" = "main" ]; then
 	mkdir -p /etc/hotplug.d/block
 	cat << 'EOF' > "$HOTPLUG"
@@ -315,7 +303,6 @@ EOF
 	chmod +x "$HOTPLUG"
 fi
 
-# 5. Write background monitoring / mirroring script
 echo "Writing monitoring script to $MON..."
 cat << 'EOF' > "$MON"
 #!/bin/sh
@@ -371,7 +358,6 @@ set_color() {
 	esac
 }
 
-# Blink overrides solid: solid only shows during the blink-off phase.
 run_state_output() {
 	color="$1"
 	mode="$2"
@@ -426,7 +412,6 @@ has_usb_storage() {
 }
 
 publish_state() {
-	# Format: <color> <mode> <night:0|1> <bg_color> <bg_mode>
 	printf "%s %s %s %s %s\n" "$1" "$2" "$3" "$4" "$5" > "$STATE_FILE"
 }
 
@@ -505,13 +490,8 @@ while true; do
 	fi
 
 	if has_usb_storage; then
-		if [ "$USBMS_MODE" = "blink" ]; then
-			publish_state "$USBMS_COLOR" "blink" "0" "$BG_COLOR" "$BG_MODE"
-			run_state_output "$USBMS_COLOR" "blink" "$BG_COLOR" "$BG_MODE"
-		else
-			publish_state "$USBMS_COLOR" "$USBMS_MODE" "0" "$BG_COLOR" "$BG_MODE"
-			run_state_output "$USBMS_COLOR" "$USBMS_MODE" "$BG_COLOR" "$BG_MODE"
-		fi
+		publish_state "$USBMS_COLOR" "$USBMS_MODE" "0" "$BG_COLOR" "$BG_MODE"
+		run_state_output "$USBMS_COLOR" "$USBMS_MODE" "$BG_COLOR" "$BG_MODE"
 		continue
 	fi
 
@@ -521,7 +501,6 @@ done
 EOF
 chmod +x "$MON"
 
-# 6. UDP broadcast daemon for main device
 if [ "$ROLE" = "main" ]; then
 	cat << EOF > "$BROADCASTER"
 #!/bin/sh
@@ -560,7 +539,6 @@ EOF
 	"$BROADCASTER_INIT" restart
 fi
 
-# 7. Procd init script for LED monitor
 echo "Writing procd init service to $INIT..."
 cat << 'EOF' > "$INIT"
 #!/bin/sh /etc/rc.common
