@@ -1,129 +1,464 @@
+```sh
 #!/bin/sh
+set -u
+
+CFG="/etc/config/internet_led"
+MON="/usr/bin/internet_led.sh"
+INIT="/etc/init.d/internet_led"
+BROADCASTER="/usr/bin/internet_led_broadcast.sh"
+BROADCASTER_INIT="/etc/init.d/internet_led_broadcast"
+HOTPLUG="/etc/hotplug.d/block/99-internet-led-usb"
+
+# Read interactive input from /dev/tty when available, strip CR and outer spaces.
+ask() {
+	prompt="$1"
+	default="$2"
+	printf "%s [%s]: " "$prompt" "$default" >&2
+	if [ -r /dev/tty ]; then
+		IFS= read -r ans </dev/tty || ans=""
+	else
+		ans=""
+	fi
+	ans=$(printf "%s" "$ans" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+	[ -z "$ans" ] && printf "%s" "$default" || printf "%s" "$ans"
+}
+
+norm_color() {
+	c=$(printf "%s" "$1" | tr '[:upper:]' '[:lower:]')
+	case "$c" in
+		red|green|blue|cyan|yellow|purple|white|violet)
+			[ "$c" = "violet" ] && c="purple"
+			printf "%s" "$c"
+			return 0
+			;;
+		*)
+			return 1
+			;;
+	esac
+}
+
+ask_color() {
+	label="$1"
+	default="$2"
+	while true; do
+		val=$(ask "$label (red/green/blue/cyan/yellow/purple/white)" "$default")
+		if norm_color "$val"; then
+			return 0
+		fi
+		echo "Invalid color. Pick one of: red, green, blue, cyan, yellow, purple, white" >&2
+	done
+}
+
+ask_mode() {
+	label="$1"
+	default="$2"
+	while true; do
+		val=$(ask "$label (solid/blink)" "$default")
+		val=$(printf "%s" "$val" | tr '[:upper:]' '[:lower:]')
+		case "$val" in
+			solid|blink) printf "%s" "$val"; return 0 ;;
+			*) echo "Enter solid or blink." >&2 ;;
+		esac
+	done
+}
+
+ask_hhmm() {
+	label="$1"
+	default="$2"
+	while true; do
+		val=$(ask "$label (HH:MM, 24h)" "$default")
+		case "$val" in
+			[0-9][0-9]:[0-9][0-9])
+				h=${val%:*}
+				m=${val#*:}
+				hn=$(printf "%s" "$h" | sed 's/^0//'); [ -z "$hn" ] && hn=0
+				mn=$(printf "%s" "$m" | sed 's/^0//'); [ -z "$mn" ] && mn=0
+				if [ "$hn" -ge 0 ] && [ "$hn" -le 23 ] && [ "$mn" -ge 0 ] && [ "$mn" -le 59 ]; then
+					printf "%02d:%02d" "$hn" "$mn"
+					return 0
+				fi
+				;;
+		esac
+		echo "Invalid time. Use HH:MM (e.g. 23:30 or 05:30)." >&2
+	done
+}
 
 echo "Starting Unified LED Script Installation..."
 
-# 1. Write the background monitoring script to /usr/bin/internet_led.sh
-echo "Writing monitoring script to /usr/bin/internet_led.sh..."
-cat << 'EOF' > /usr/bin/internet_led.sh
+# 1. Role selection
+ROLE="main"
+while true; do
+	r=$(ask "Configure as main device or wireless ap" "main")
+	r=$(printf "%s" "$r" | tr '[:upper:]' '[:lower:]')
+	case "$r" in
+		main|m) ROLE="main"; break ;;
+		ap|wireless|wireless_ap|w) ROLE="ap"; break ;;
+		*) echo "Enter main or ap." ;;
+	esac
+done
+
+MAIN_IP="192.168.1.1"
+BROADCAST_PORT="19876"
+POLL_INTERVAL="5"
+NIGHT_START="23:30"
+NIGHT_END="05:30"
+PING_TARGET="1.1.1.1"
+CHECK_INTERVAL="5"
+
+USB_COLOR="blue";     USB_MODE="solid"
+WAN_COLOR="green";    WAN_MODE="solid"
+BOTH_COLOR="cyan";    BOTH_MODE="solid"
+USBMS_COLOR="purple"; USBMS_MODE="blink"
+NOINT_COLOR="red";    NOINT_MODE="blink"
+NONE_COLOR="red";     NONE_MODE="solid"
+
+if [ "$ROLE" = "ap" ]; then
+	MAIN_IP=$(ask "Main unit IP address to mirror LED status from" "192.168.1.1")
+	BROADCAST_PORT=$(ask "Main unit UDP broadcast port" "19876")
+	POLL_INTERVAL=$(ask "AP status timeout/poll fallback (seconds)" "5")
+	NIGHT_START=$(ask_hhmm "AP local night mode start time" "23:30")
+	NIGHT_END=$(ask_hhmm "AP local night mode end time" "05:30")
+else
+	BROADCAST_PORT=$(ask "UDP port to broadcast LED status to APs" "19876")
+	NIGHT_START=$(ask_hhmm "Night mode start time" "23:30")
+	NIGHT_END=$(ask_hhmm "Night mode end time" "05:30")
+	PING_TARGET=$(ask "Ping target IP" "1.1.1.1")
+	CHECK_INTERVAL=$(ask "Check interval (seconds)" "5")
+
+	echo "Configure colors and solid/blink (1s on / 1s off):"
+	USB_COLOR=$(ask_color "USB tethering online color" "blue")
+	USB_MODE=$(ask_mode "USB tethering online mode" "solid")
+
+	WAN_COLOR=$(ask_color "WAN online color" "green")
+	WAN_MODE=$(ask_mode "WAN online mode" "solid")
+
+	BOTH_COLOR=$(ask_color "Both WAN and USB online color" "cyan")
+	BOTH_MODE=$(ask_mode "Both WAN and USB online mode" "solid")
+
+	USBMS_COLOR=$(ask_color "USB mass storage connected color" "purple")
+	USBMS_MODE=$(ask_mode "USB mass storage connected mode" "blink")
+
+	NOINT_COLOR=$(ask_color "WAN/USB connected but no internet color" "red")
+	NOINT_MODE=$(ask_mode "WAN/USB connected but no internet mode" "blink")
+
+	NONE_COLOR=$(ask_color "No WAN / USB connected color" "red")
+	NONE_MODE=$(ask_mode "No WAN / USB connected mode" "solid")
+fi
+
+# 2. Install packages via apk (OpenWrt 25.12+)
+if command -v apk >/dev/null 2>&1; then
+	echo "Updating apk index and installing dependencies..."
+	apk update || true
+	if [ "$ROLE" = "main" ]; then
+		for p in kmod-usb-net kmod-usb-net-rndis kmod-usb-net-cdc-ether kmod-usb-storage kmod-usb-storage-uas block-mount socat; do
+			apk add "$p" >/dev/null 2>&1 || true
+		done
+	else
+		for p in socat; do
+			apk add "$p" >/dev/null 2>&1 || true
+		done
+	fi
+fi
+
+# 3. Persist configuration in UCI
+mkdir -p /etc/config
+cat << EOF > "$CFG"
+config settings 'main'
+	option role '$ROLE'
+	option main_ip '$MAIN_IP'
+	option broadcast_port '$BROADCAST_PORT'
+	option poll_interval '$POLL_INTERVAL'
+	option ping_target '$PING_TARGET'
+	option check_interval '$CHECK_INTERVAL'
+	option night_start '$NIGHT_START'
+	option night_end '$NIGHT_END'
+
+config state 'usb_online'
+	option color '$USB_COLOR'
+	option mode '$USB_MODE'
+
+config state 'wan_online'
+	option color '$WAN_COLOR'
+	option mode '$WAN_MODE'
+
+config state 'both_online'
+	option color '$BOTH_COLOR'
+	option mode '$BOTH_MODE'
+
+config state 'usb_storage'
+	option color '$USBMS_COLOR'
+	option mode '$USBMS_MODE'
+
+config state 'no_internet'
+	option color '$NOINT_COLOR'
+	option mode '$NOINT_MODE'
+
+config state 'disconnected'
+	option color '$NONE_COLOR'
+	option mode '$NONE_MODE'
+EOF
+
+# 4. Hotplug rule for USB mass storage on main unit
+if [ "$ROLE" = "main" ]; then
+	mkdir -p /etc/hotplug.d/block
+	cat << 'EOF' > "$HOTPLUG"
+#!/bin/sh
+[ "$DEVTYPE" = "disk" ] || exit 0
+case "$ACTION" in
+	add)
+		echo "$DEVNAME" > /tmp/usb_storage_active
+		touch /tmp/usb_storage_blink
+		;;
+	remove)
+		rm -f /tmp/usb_storage_active /tmp/usb_storage_blink
+		;;
+esac
+EOF
+	chmod +x "$HOTPLUG"
+fi
+
+# 5. Write background monitoring / mirroring script
+echo "Writing monitoring script to $MON..."
+cat << 'EOF' > "$MON"
 #!/bin/sh
 
 RED_LED="/sys/class/leds/red:status"
 GREEN_LED="/sys/class/leds/green:status"
 BLUE_LED="/sys/class/leds/blue:status"
+STATE_FILE="/tmp/internet_led_state"
 
-PING_TARGET="1.1.1.1"
-CHECK_INTERVAL=5
+load_cfg() {
+	ROLE=$(uci -q get internet_led.main.role || echo "main")
+	MAIN_IP=$(uci -q get internet_led.main.main_ip || echo "192.168.1.1")
+	BROADCAST_PORT=$(uci -q get internet_led.main.broadcast_port || echo "19876")
+	POLL_INTERVAL=$(uci -q get internet_led.main.poll_interval || echo "5")
+	PING_TARGET=$(uci -q get internet_led.main.ping_target || echo "1.1.1.1")
+	CHECK_INTERVAL=$(uci -q get internet_led.main.check_interval || echo "5")
+	NIGHT_START=$(uci -q get internet_led.main.night_start || echo "23:30")
+	NIGHT_END=$(uci -q get internet_led.main.night_end || echo "05:30")
 
-NIGHT_START=23
-NIGHT_END=6
+	USB_COLOR=$(uci -q get internet_led.usb_online.color || echo "blue")
+	USB_MODE=$(uci -q get internet_led.usb_online.mode || echo "solid")
+	WAN_COLOR=$(uci -q get internet_led.wan_online.color || echo "green")
+	WAN_MODE=$(uci -q get internet_led.wan_online.mode || echo "solid")
+	BOTH_COLOR=$(uci -q get internet_led.both_online.color || echo "cyan")
+	BOTH_MODE=$(uci -q get internet_led.both_online.mode || echo "solid")
+	USBMS_COLOR=$(uci -q get internet_led.usb_storage.color || echo "purple")
+	USBMS_MODE=$(uci -q get internet_led.usb_storage.mode || echo "blink")
+	NOINT_COLOR=$(uci -q get internet_led.no_internet.color || echo "red")
+	NOINT_MODE=$(uci -q get internet_led.no_internet.mode || echo "blink")
+	NONE_COLOR=$(uci -q get internet_led.disconnected.color || echo "red")
+	NONE_MODE=$(uci -q get internet_led.disconnected.mode || echo "solid")
+}
 
 set_led_raw() {
-    [ -d "$RED_LED" ] && echo "$1" > "$RED_LED/brightness"
-    [ -d "$GREEN_LED" ] && echo "$2" > "$GREEN_LED/brightness"
-    [ -d "$BLUE_LED" ] && echo "$3" > "$BLUE_LED/brightness"
+	[ -d "$RED_LED" ] && echo "$1" > "$RED_LED/brightness" 2>/dev/null
+	[ -d "$GREEN_LED" ] && echo "$2" > "$GREEN_LED/brightness" 2>/dev/null
+	[ -d "$BLUE_LED" ] && echo "$3" > "$BLUE_LED/brightness" 2>/dev/null
 }
 
 set_color() {
-    case "$1" in
-        "off")   set_led_raw 0 0 0 ;;
-        "red")   set_led_raw 1 0 0 ;;
-        "green") set_led_raw 0 1 0 ;;
-        "blue")  set_led_raw 0 0 1 ;;
-        "violet") set_led_raw 1 0 1 ;;
-    esac
+	case "$1" in
+		off)    set_led_raw 0 0 0 ;;
+		red)    set_led_raw 1 0 0 ;;
+		green)  set_led_raw 0 1 0 ;;
+		blue)   set_led_raw 0 0 1 ;;
+		cyan)   set_led_raw 0 1 1 ;;
+		yellow) set_led_raw 1 1 0 ;;
+		purple|violet) set_led_raw 1 0 1 ;;
+		white)  set_led_raw 1 1 1 ;;
+		*)      set_led_raw 0 0 0 ;;
+	esac
 }
 
-blink_violet() {
-    for i in 1 2 3 4 5; do
-        set_color "violet"
-        sleep 0.2
-        set_color "off"
-        sleep 0.2
-    done
+apply_output() {
+	color="$1"
+	mode="$2"
+	if [ "$mode" = "blink" ]; then
+		set_color "$color"
+		sleep 1
+		set_color "off"
+		sleep 1
+	else
+		set_color "$color"
+		sleep "$CHECK_INTERVAL"
+	fi
 }
 
-# Ensure sysfs trigger is unmapped once at startup
+to_min() {
+	h=${1%:*}
+	m=${1#*:}
+	hn=$(printf "%s" "$h" | sed 's/^0//'); [ -z "$hn" ] && hn=0
+	mn=$(printf "%s" "$m" | sed 's/^0//'); [ -z "$mn" ] && mn=0
+	echo $((hn * 60 + mn))
+}
+
+is_night() {
+	now_m=$(to_min "$(date +%H:%M)")
+	s_m=$(to_min "$NIGHT_START")
+	e_m=$(to_min "$NIGHT_END")
+	[ "$s_m" -eq "$e_m" ] && return 1
+	if [ "$s_m" -gt "$e_m" ]; then
+		[ "$now_m" -ge "$s_m" ] || [ "$now_m" -lt "$e_m" ] && return 0
+	else
+		[ "$now_m" -ge "$s_m" ] && [ "$now_m" -lt "$e_m" ] && return 0
+	fi
+	return 1
+}
+
+has_usb_storage() {
+	[ -f /tmp/usb_storage_active ] && return 0
+	for dev in /sys/block/sd*; do
+		[ -e "$dev" ] || continue
+		case "$(readlink -f "$dev" 2>/dev/null)" in
+			*usb*) return 0 ;;
+		esac
+	done
+	return 1
+}
+
+publish_state() {
+	printf "%s %s\n" "$1" "$2" > "$STATE_FILE"
+}
+
 [ -d "$RED_LED" ] && echo "none" > "$RED_LED/trigger" 2>/dev/null
 [ -d "$GREEN_LED" ] && echo "none" > "$GREEN_LED/trigger" 2>/dev/null
 [ -d "$BLUE_LED" ] && echo "none" > "$BLUE_LED/trigger" 2>/dev/null
 
 while true; do
-    # 1. Handle USB Storage Blink Trigger
-    if [ -f "/tmp/usb_storage_blink" ]; then
-        rm -f /tmp/usb_storage_blink
-        blink_violet
-    fi
+	load_cfg
 
-    # 2. Check Night Mode
-    CURRENT_HOUR=$(date +%H | sed 's/^0//')
-    [ -z "$CURRENT_HOUR" ] && CURRENT_HOUR=0
+	if [ "$ROLE" = "ap" ]; then
+		if is_night; then
+			set_color "off"
+			sleep "$POLL_INTERVAL"
+			continue
+		fi
 
-    IS_NIGHT=0
-    if [ "$NIGHT_START" -gt "$NIGHT_END" ]; then
-        [ "$CURRENT_HOUR" -ge "$NIGHT_START" ] || [ "$CURRENT_HOUR" -lt "$NIGHT_END" ] && IS_NIGHT=1
-    else
-        [ "$CURRENT_HOUR" -ge "$NIGHT_START" ] && [ "$CURRENT_HOUR" -lt "$NIGHT_END" ] && IS_NIGHT=1
-    fi
+		pkt=""
+		if command -v socat >/dev/null 2>&1; then
+			pkt=$(socat -T 2 -u "UDP-RECV:${BROADCAST_PORT},reuseaddr" - 2>/dev/null | head -n1 || true)
+		fi
 
-    if [ "$IS_NIGHT" -eq 1 ]; then
-        set_color "off"
-    else
-        WAN_DEV=$(uci -q get network.wan.device || uci -q get network.wan.ifname)
-        WAN_ONLINE=0
-        USB_ONLINE=0
+		if [ -n "$pkt" ]; then
+			r_color=$(printf "%s" "$pkt" | awk '{print $1}')
+			r_mode=$(printf "%s" "$pkt" | awk '{print $2}')
+			[ -z "$r_mode" ] && r_mode="solid"
+			apply_output "$r_color" "$r_mode"
+		else
+			set_color "$NONE_COLOR"
+			sleep "$POLL_INTERVAL"
+		fi
+		continue
+	fi
 
-        # Check physical carrier on WAN first (zero CPU cost)
-        if [ -n "$WAN_DEV" ] && [ "$(cat /sys/class/net/$WAN_DEV/carrier 2>/dev/null)" = "1" ]; then
-            # Verify actual internet routing via WAN
-            if ping -c 1 -W 2 -I "$WAN_DEV" "$PING_TARGET" >/dev/null 2>&1; then
-                WAN_ONLINE=1
-            fi
-        fi
+	if is_night; then
+		set_color "off"
+		publish_state "off" "solid"
+		sleep "$CHECK_INTERVAL"
+		continue
+	fi
 
-        if [ "$WAN_ONLINE" -eq 1 ]; then
-            # Primary WAN working -> Route via WAN (Green)
-            set_color "green"
-        else
-            # WAN down or no internet -> Fallback to USB Tethering
-            if [ -d "/sys/class/net/usb0" ] && [ "$(cat /sys/class/net/usb0/carrier 2>/dev/null)" = "1" ]; then
-                if ping -c 1 -W 2 -I "usb0" "$PING_TARGET" >/dev/null 2>&1; then
-                    USB_ONLINE=1
-                fi
-            fi
+	if has_usb_storage; then
+		publish_state "$USBMS_COLOR" "$USBMS_MODE"
+		apply_output "$USBMS_COLOR" "$USBMS_MODE"
+		continue
+	fi
 
-            if [ "$USB_ONLINE" -eq 1 ]; then
-                set_color "blue"   # Failover active via USB
-            else
-                set_color "red"    # Neither WAN nor USB internet available
-            fi
-        fi
-    fi
+	WAN_DEV=$(uci -q get network.wan.device || uci -q get network.wan.ifname || true)
+	WAN_LINK=0; WAN_ONLINE=0
+	USB_LINK=0; USB_ONLINE=0
 
-    sleep "$CHECK_INTERVAL"
+	if [ -n "$WAN_DEV" ] && [ -d "/sys/class/net/$WAN_DEV" ]; then
+		if [ "$(cat "/sys/class/net/$WAN_DEV/carrier" 2>/dev/null)" = "1" ]; then
+			WAN_LINK=1
+			ping -c 1 -W 2 -I "$WAN_DEV" "$PING_TARGET" >/dev/null 2>&1 && WAN_ONLINE=1
+		fi
+	fi
+
+	if [ -d "/sys/class/net/usb0" ]; then
+		if [ "$(cat /sys/class/net/usb0/carrier 2>/dev/null)" = "1" ]; then
+			USB_LINK=1
+			ping -c 1 -W 2 -I "usb0" "$PING_TARGET" >/dev/null 2>&1 && USB_ONLINE=1
+		fi
+	fi
+
+	if [ "$WAN_ONLINE" -eq 1 ] && [ "$USB_ONLINE" -eq 1 ]; then
+		publish_state "$BOTH_COLOR" "$BOTH_MODE"
+		apply_output "$BOTH_COLOR" "$BOTH_MODE"
+	elif [ "$WAN_ONLINE" -eq 1 ]; then
+		publish_state "$WAN_COLOR" "$WAN_MODE"
+		apply_output "$WAN_COLOR" "$WAN_MODE"
+	elif [ "$USB_ONLINE" -eq 1 ]; then
+		publish_state "$USB_COLOR" "$USB_MODE"
+		apply_output "$USB_COLOR" "$USB_MODE"
+	elif [ "$WAN_LINK" -eq 1 ] || [ "$USB_LINK" -eq 1 ]; then
+		publish_state "$NOINT_COLOR" "$NOINT_MODE"
+		apply_output "$NOINT_COLOR" "$NOINT_MODE"
+	else
+		publish_state "$NONE_COLOR" "$NONE_MODE"
+		apply_output "$NONE_COLOR" "$NONE_MODE"
+	fi
 done
 EOF
+chmod +x "$MON"
 
-chmod +x /usr/bin/internet_led.sh
+# 6. UDP broadcast daemon for main device
+if [ "$ROLE" = "main" ]; then
+	cat << 'EOF' > "$BROADCASTER"
+#!/bin/sh
+STATE_FILE="/tmp/internet_led_state"
+PORT=$(uci -q get internet_led.main.broadcast_port || echo "19876")
+BCAST=$(ip -4 addr show br-lan 2>/dev/null | awk '/inet / {print $4}' | head -n1)
+[ -z "$BCAST" ] && BCAST="255.255.255.255"
 
-# 2. Write the Procd Init Script to /etc/init.d/internet_led
-echo "Writing procd init service to /etc/init.d/internet_led..."
-cat << 'EOF' > /etc/init.d/internet_led
+while true; do
+	if [ -f "$STATE_FILE" ] && command -v socat >/dev/null 2>&1; then
+		msg=$(cat "$STATE_FILE" 2>/dev/null)
+		[ -n "$msg" ] && printf "%s\n" "$msg" | socat -u STDIN "UDP-DATAGRAM:${BCAST}:${PORT},broadcast" 2>/dev/null || true
+	fi
+	sleep 1
+done
+EOF
+	chmod +x "$BROADCASTER"
+
+	cat << 'EOF' > "$BROADCASTER_INIT"
 #!/bin/sh /etc/rc.common
 
 START=99
 USE_PROCD=1
 
 start_service() {
-    procd_open_instance
-    procd_set_param command /usr/bin/internet_led.sh
-    procd_set_param respawn
-    procd_close_instance
+	procd_open_instance
+	procd_set_param command /usr/bin/internet_led_broadcast.sh
+	procd_set_param respawn
+	procd_close_instance
+}
+EOF
+	chmod +x "$BROADCASTER_INIT"
+	"$BROADCASTER_INIT" enable
+	"$BROADCASTER_INIT" restart
+fi
+
+# 7. Procd init script for LED monitor
+echo "Writing procd init service to $INIT..."
+cat << 'EOF' > "$INIT"
+#!/bin/sh /etc/rc.common
+
+START=99
+USE_PROCD=1
+
+start_service() {
+	procd_open_instance
+	procd_set_param command /usr/bin/internet_led.sh
+	procd_set_param respawn
+	procd_close_instance
 }
 EOF
 
-# 3. Set Permissions and Enable Service
-chmod +x /etc/init.d/internet_led
- /etc/init.d/internet_led enable
- /etc/init.d/internet_led start
+chmod +x "$INIT"
+"$INIT" enable
+"$INIT" restart
 
-echo "Installation complete! The LED monitor is now running as a managed system service."
+echo "Installation complete! Role: $ROLE"
+```
