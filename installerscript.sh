@@ -1,3 +1,4 @@
+```sh
 #!/bin/sh
 set -u
 
@@ -9,7 +10,6 @@ BROADCASTER_INIT="/etc/init.d/internet_led_broadcast"
 HOTPLUG="/etc/hotplug.d/block/99-internet-led-usb"
 
 DEFAULT_PORT="19876"
-USED_BLINK_COLORS=""
 
 # Read interactive input from /dev/tty when available, strip CR and outer spaces.
 read_tty() {
@@ -26,16 +26,16 @@ ask_text() {
 	default="$2"
 	hint="${3:-}"
 	if [ -n "$hint" ]; then
-		printf "%s [%s] (%s): " "$prompt" "$default" "$hint" >&2
+		printf "%s (%s) [default: %s]: " "$prompt" "$hint" "$default" >&2
 	else
-		printf "%s [%s]: " "$prompt" "$default" >&2
+		printf "%s [default: %s]: " "$prompt" "$default" >&2
 	fi
 	ans=$(read_tty)
 	[ -z "$ans" ] && printf "%s" "$default" || printf "%s" "$ans"
 }
 
-# Numbered menu where default_idx is used on empty input.
-ask_menu_idx() {
+# Numbered menu with a fixed item order; default_idx is selected on empty input.
+ask_menu_fixed() {
 	title="$1"
 	default_idx="$2"
 	shift 2
@@ -43,7 +43,7 @@ ask_menu_idx() {
 	idx=0
 	for item in "$@"; do
 		if [ "$idx" -eq "$default_idx" ]; then
-			printf "  %d) %s (default)\n" "$idx" "$item" >&2
+			printf "  %d) %s [default]\n" "$idx" "$item" >&2
 		else
 			printf "  %d) %s\n" "$idx" "$item" >&2
 		fi
@@ -51,7 +51,7 @@ ask_menu_idx() {
 	done
 	count=$idx
 	while true; do
-		printf "Select [%s]: " "$default_idx" >&2
+		printf "Select [default %d]: " "$default_idx" >&2
 		ans=$(read_tty)
 		[ -z "$ans" ] && { printf "%d" "$default_idx"; return 0; }
 		case "$ans" in
@@ -69,7 +69,8 @@ ask_menu_idx() {
 	done
 }
 
-color_to_idx() {
+# Fixed 7-color list: 0=red 1=green 2=blue 3=cyan 4=yellow 5=purple 6=white
+color_idx_for() {
 	case "$1" in
 		red)    echo 0 ;;
 		green)  echo 1 ;;
@@ -82,7 +83,7 @@ color_to_idx() {
 	esac
 }
 
-idx_to_color() {
+color_name_for_idx() {
 	case "$1" in
 		0) echo "red" ;;
 		1) echo "green" ;;
@@ -95,73 +96,32 @@ idx_to_color() {
 	esac
 }
 
-is_blink_color_used() {
-	target="$1"
-	for c in $USED_BLINK_COLORS; do
-		[ "$c" = "$target" ] && return 0
-	done
-	return 1
-}
-
-mark_blink_color_used() {
-	target="$1"
-	is_blink_color_used "$target" || USED_BLINK_COLORS="$USED_BLINK_COLORS $target"
-}
-
-ask_color_fixed() {
+ask_color_menu() {
 	label="$1"
 	default_color="$2"
-	mode_hint="$3"
-	def_idx=$(color_to_idx "$default_color")
-	echo "$label" >&2
-	i=0
-	for c in red green blue cyan yellow purple white; do
-		tag=""
-		[ "$i" -eq "$def_idx" ] && tag="$tag (default)"
-		if [ "$mode_hint" = "blink" ] && is_blink_color_used "$c"; then
-			tag="$tag [already used in blink]"
-		fi
-		printf "  %d) %s%s\n" "$i" "$c" "$tag" >&2
-		i=$((i + 1))
-	done
-	while true; do
-		printf "Select [%s]: " "$def_idx" >&2
-		ans=$(read_tty)
-		[ -z "$ans" ] && sel="$def_idx" || sel="$ans"
-		case "$sel" in
-			[0-6])
-				chosen=$(idx_to_color "$sel")
-				if [ "$mode_hint" = "blink" ] && is_blink_color_used "$chosen"; then
-					echo "Color '$chosen' is already used for a blink mode. Choose another." >&2
-					continue
-				fi
-				printf "%s" "$chosen"
-				return 0
-				;;
-			*)
-				echo "Enter a number from 0 to 6." >&2
-				;;
-		esac
-	done
+	def_idx=$(color_idx_for "$default_color")
+	sel=$(ask_menu_fixed "$label" "$def_idx" "red" "green" "blue" "cyan" "yellow" "purple" "white")
+	color_name_for_idx "$sel"
 }
 
-ask_mode_fixed() {
+# Fixed mode list: 0=solid 1=blink
+ask_mode_menu() {
 	label="$1"
 	default_mode="$2"
 	if [ "$default_mode" = "blink" ]; then
-		sel=$(ask_menu_idx "$label" 1 "solid" "blink")
-		[ "$sel" -eq 1 ] && printf "blink" || printf "solid"
+		def_idx=1
 	else
-		sel=$(ask_menu_idx "$label" 0 "solid" "blink")
-		[ "$sel" -eq 1 ] && printf "blink" || printf "solid"
+		def_idx=0
 	fi
+	sel=$(ask_menu_fixed "$label" "$def_idx" "solid" "blink")
+	[ "$sel" -eq 1 ] && printf "blink" || printf "solid"
 }
 
 ask_hhmm() {
 	label="$1"
 	default="$2"
 	while true; do
-		val=$(ask_text "$label" "$default" "24h HH:MM, e.g. 23:30 or 05:30")
+		val=$(ask_text "$label" "$default" "24-hour HH:MM, e.g. 23:30 or 05:30")
 		case "$val" in
 			[0-9][0-9]:[0-9][0-9])
 				h=${val%:*}
@@ -181,7 +141,7 @@ ask_hhmm() {
 echo "Starting Unified LED Script Installation..."
 
 # 1. Role selection (0 = main, 1 = ap)
-role_sel=$(ask_menu_idx "Configure device role:" 0 "main" "ap")
+role_sel=$(ask_menu_fixed "Configure device role:" 0 "main" "ap")
 if [ "$role_sel" -eq 1 ]; then
 	ROLE="ap"
 else
@@ -204,43 +164,37 @@ NOINT_COLOR="red";    NOINT_MODE="blink"
 NONE_COLOR="red";     NONE_MODE="solid"
 
 if [ "$ROLE" = "ap" ]; then
-	MAIN_IP=$(ask_text "Main unit IP address to mirror LED status and night mode from" "192.168.1.1" "IPv4 format, e.g. 192.168.1.1")
-	BROADCAST_PORT=$(ask_text "Main unit UDP broadcast port" "$DEFAULT_PORT" "UDP port 1-65535; must match main")
+	MAIN_IP=$(ask_text "Main unit IP address to mirror LED status and night mode from" "192.168.1.1" "IPv4 address, e.g. 192.168.1.1")
+	BROADCAST_PORT=$(ask_text "Main unit UDP broadcast port" "$DEFAULT_PORT" "UDP port 1-65535; must match main unit")
 	[ -z "$BROADCAST_PORT" ] && BROADCAST_PORT="$DEFAULT_PORT"
-	POLL_INTERVAL=$(ask_text "AP status timeout/poll fallback" "5" "seconds, integer >= 1")
-	echo "Night mode is mirrored from the main unit UDP broadcast."
+	POLL_INTERVAL=$(ask_text "AP status timeout/poll fallback" "5" "seconds, positive integer")
+	echo "Night mode is mirrored from the main unit automatically."
 else
-	BROADCAST_PORT=$(ask_text "UDP port to broadcast LED status and night mode" "$DEFAULT_PORT" "UDP port 1-65535; APs use this")
+	BROADCAST_PORT=$(ask_text "UDP port to broadcast LED status to APs" "$DEFAULT_PORT" "UDP port 1-65535; APs listen on this port")
 	[ -z "$BROADCAST_PORT" ] && BROADCAST_PORT="$DEFAULT_PORT"
 	NIGHT_START=$(ask_hhmm "Night mode start time" "23:30")
 	NIGHT_END=$(ask_hhmm "Night mode end time" "05:30")
-	PING_TARGET=$(ask_text "Ping target IP" "1.1.1.1" "IPv4 address, e.g. 1.1.1.1")
-	CHECK_INTERVAL=$(ask_text "Check interval" "5" "seconds, integer >= 1")
+	PING_TARGET=$(ask_text "Ping target IP" "1.1.1.1" "IPv4 address, e.g. 1.1.1.1 or 8.8.8.8")
+	CHECK_INTERVAL=$(ask_text "Check interval" "5" "seconds, positive integer")
 
-	echo "Configure colors (0=red 1=green 2=blue 3=cyan 4=yellow 5=purple 6=white) and mode (1s on / 1s off):"
-	USB_MODE=$(ask_mode_fixed "USB tethering online mode" "solid")
-	USB_COLOR=$(ask_color_fixed "USB tethering online color" "blue" "$USB_MODE")
-	[ "$USB_MODE" = "blink" ] && mark_blink_color_used "$USB_COLOR"
+	echo "Configure colors and solid/blink (1s on / 1s off):"
+	USB_COLOR=$(ask_color_menu "USB tethering online color" "blue")
+	USB_MODE=$(ask_mode_menu "USB tethering online mode" "solid")
 
-	WAN_MODE=$(ask_mode_fixed "WAN online mode" "solid")
-	WAN_COLOR=$(ask_color_fixed "WAN online color" "green" "$WAN_MODE")
-	[ "$WAN_MODE" = "blink" ] && mark_blink_color_used "$WAN_COLOR"
+	WAN_COLOR=$(ask_color_menu "WAN online color" "green")
+	WAN_MODE=$(ask_mode_menu "WAN online mode" "solid")
 
-	BOTH_MODE=$(ask_mode_fixed "Both WAN and USB online mode" "solid")
-	BOTH_COLOR=$(ask_color_fixed "Both WAN and USB online color" "cyan" "$BOTH_MODE")
-	[ "$BOTH_MODE" = "blink" ] && mark_blink_color_used "$BOTH_COLOR"
+	BOTH_COLOR=$(ask_color_menu "Both WAN and USB online color" "cyan")
+	BOTH_MODE=$(ask_mode_menu "Both WAN and USB online mode" "solid")
 
-	USBMS_MODE=$(ask_mode_fixed "USB mass storage connected mode" "blink")
-	USBMS_COLOR=$(ask_color_fixed "USB mass storage connected color" "purple" "$USBMS_MODE")
-	[ "$USBMS_MODE" = "blink" ] && mark_blink_color_used "$USBMS_COLOR"
+	USBMS_COLOR=$(ask_color_menu "USB mass storage connected color" "purple")
+	USBMS_MODE=$(ask_mode_menu "USB mass storage connected mode" "blink")
 
-	NOINT_MODE=$(ask_mode_fixed "WAN/USB connected but no internet mode" "blink")
-	NOINT_COLOR=$(ask_color_fixed "WAN/USB connected but no internet color" "red" "$NOINT_MODE")
-	[ "$NOINT_MODE" = "blink" ] && mark_blink_color_used "$NOINT_COLOR"
+	NOINT_COLOR=$(ask_color_menu "WAN/USB connected but no internet color" "red")
+	NOINT_MODE=$(ask_mode_menu "WAN/USB connected but no internet mode" "blink")
 
-	NONE_MODE=$(ask_mode_fixed "No WAN / USB connected mode" "solid")
-	NONE_COLOR=$(ask_color_fixed "No WAN / USB connected color" "red" "$NONE_MODE")
-	[ "$NONE_MODE" = "blink" ] && mark_blink_color_used "$NONE_COLOR"
+	NONE_COLOR=$(ask_color_menu "No WAN / USB connected color" "red")
+	NONE_MODE=$(ask_mode_menu "No WAN / USB connected mode" "solid")
 fi
 
 # 2. Install packages via apk (OpenWrt 25.12+)
@@ -359,33 +313,25 @@ set_led_raw() {
 
 set_color() {
 	case "$1" in
-		off)           set_led_raw 0 0 0 ;;
-		red)           set_led_raw 1 0 0 ;;
-		green)         set_led_raw 0 1 0 ;;
-		blue)          set_led_raw 0 0 1 ;;
-		cyan)          set_led_raw 0 1 1 ;;
-		yellow)        set_led_raw 1 1 0 ;;
+		off)    set_led_raw 0 0 0 ;;
+		red)    set_led_raw 1 0 0 ;;
+		green)  set_led_raw 0 1 0 ;;
+		blue)   set_led_raw 0 0 1 ;;
+		cyan)   set_led_raw 0 1 1 ;;
+		yellow) set_led_raw 1 1 0 ;;
 		purple|violet) set_led_raw 1 0 1 ;;
-		white)         set_led_raw 1 1 1 ;;
-		*)             set_led_raw 0 0 0 ;;
+		white)  set_led_raw 1 1 1 ;;
+		*)      set_led_raw 0 0 0 ;;
 	esac
 }
 
-# Blink overrides solid: solid only shows during the blink-off phase.
-run_state_output() {
+apply_output() {
 	color="$1"
 	mode="$2"
-	bg_color="${3:-off}"
-	bg_mode="${4:-solid}"
-
 	if [ "$mode" = "blink" ]; then
 		set_color "$color"
 		sleep 1
-		if [ "$bg_mode" = "solid" ] && [ "$bg_color" != "off" ]; then
-			set_color "$bg_color"
-		else
-			set_color "off"
-		fi
+		set_color "off"
 		sleep 1
 	else
 		set_color "$color"
@@ -426,8 +372,8 @@ has_usb_storage() {
 }
 
 publish_state() {
-	# Format: <color> <mode> <night:0|1> <bg_color> <bg_mode>
-	printf "%s %s %s %s %s\n" "$1" "$2" "$3" "$4" "$5" > "$STATE_FILE"
+	# Format: <color> <mode> <night:0|1>
+	printf "%s %s %s\n" "$1" "$2" "$3" > "$STATE_FILE"
 }
 
 [ -d "$RED_LED" ] && echo "none" > "$RED_LED/trigger" 2>/dev/null
@@ -447,18 +393,14 @@ while true; do
 			r_color=$(printf "%s" "$pkt" | awk '{print $1}')
 			r_mode=$(printf "%s" "$pkt" | awk '{print $2}')
 			r_night=$(printf "%s" "$pkt" | awk '{print $3}')
-			r_bg_c=$(printf "%s" "$pkt" | awk '{print $4}')
-			r_bg_m=$(printf "%s" "$pkt" | awk '{print $5}')
 			[ -z "$r_mode" ] && r_mode="solid"
 			[ -z "$r_night" ] && r_night="0"
-			[ -z "$r_bg_c" ] && r_bg_c="off"
-			[ -z "$r_bg_m" ] && r_bg_m="solid"
 
 			if [ "$r_night" = "1" ]; then
 				set_color "off"
 				sleep "$POLL_INTERVAL"
 			else
-				run_state_output "$r_color" "$r_mode" "$r_bg_c" "$r_bg_m"
+				apply_output "$r_color" "$r_mode"
 			fi
 		else
 			set_color "$NONE_COLOR"
@@ -469,8 +411,14 @@ while true; do
 
 	if is_night; then
 		set_color "off"
-		publish_state "off" "solid" "1" "off" "solid"
+		publish_state "off" "solid" "1"
 		sleep "$CHECK_INTERVAL"
+		continue
+	fi
+
+	if has_usb_storage; then
+		publish_state "$USBMS_COLOR" "$USBMS_MODE" "0"
+		apply_output "$USBMS_COLOR" "$USBMS_MODE"
 		continue
 	fi
 
@@ -493,30 +441,21 @@ while true; do
 	fi
 
 	if [ "$WAN_ONLINE" -eq 1 ] && [ "$USB_ONLINE" -eq 1 ]; then
-		BG_COLOR="$BOTH_COLOR"; BG_MODE="$BOTH_MODE"
+		publish_state "$BOTH_COLOR" "$BOTH_MODE" "0"
+		apply_output "$BOTH_COLOR" "$BOTH_MODE"
 	elif [ "$WAN_ONLINE" -eq 1 ]; then
-		BG_COLOR="$WAN_COLOR"; BG_MODE="$WAN_MODE"
+		publish_state "$WAN_COLOR" "$WAN_MODE" "0"
+		apply_output "$WAN_COLOR" "$WAN_MODE"
 	elif [ "$USB_ONLINE" -eq 1 ]; then
-		BG_COLOR="$USB_COLOR"; BG_MODE="$USB_MODE"
+		publish_state "$USB_COLOR" "$USB_MODE" "0"
+		apply_output "$USB_COLOR" "$USB_MODE"
 	elif [ "$WAN_LINK" -eq 1 ] || [ "$USB_LINK" -eq 1 ]; then
-		BG_COLOR="$NOINT_COLOR"; BG_MODE="$NOINT_MODE"
+		publish_state "$NOINT_COLOR" "$NOINT_MODE" "0"
+		apply_output "$NOINT_COLOR" "$NOINT_MODE"
 	else
-		BG_COLOR="$NONE_COLOR"; BG_MODE="$NONE_MODE"
+		publish_state "$NONE_COLOR" "$NONE_MODE" "0"
+		apply_output "$NONE_COLOR" "$NONE_MODE"
 	fi
-
-	if has_usb_storage; then
-		if [ "$USBMS_MODE" = "blink" ]; then
-			publish_state "$USBMS_COLOR" "blink" "0" "$BG_COLOR" "$BG_MODE"
-			run_state_output "$USBMS_COLOR" "blink" "$BG_COLOR" "$BG_MODE"
-		else
-			publish_state "$USBMS_COLOR" "$USBMS_MODE" "0" "$BG_COLOR" "$BG_MODE"
-			run_state_output "$USBMS_COLOR" "$USBMS_MODE" "$BG_COLOR" "$BG_MODE"
-		fi
-		continue
-	fi
-
-	publish_state "$BG_COLOR" "$BG_MODE" "0" "off" "solid"
-	run_state_output "$BG_COLOR" "$BG_MODE" "off" "solid"
 done
 EOF
 chmod +x "$MON"
@@ -581,3 +520,4 @@ chmod +x "$INIT"
 "$INIT" restart
 
 echo "Installation complete! Role: $ROLE (port: $BROADCAST_PORT)"
+```
