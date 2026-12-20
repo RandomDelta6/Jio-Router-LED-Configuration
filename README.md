@@ -7,7 +7,7 @@ A lightweight, automated system service for JIDU AX6000 (6J01/6J11 family) Jio A
 - **Main & Wireless AP Roles:**
   - **Main unit:** Monitors link/internet states and broadcasts state over UDP
   - **Wireless AP mirror mode:** Listens for UDP broadcasts from the main unit and mirrors LED status
-- **Numbered Interactive Setup:** Uses 0-indexed menus (Enter selects the default), fixed 7-color numbering (`0=red`, `1=green`, `2=blue`, `3=cyan`, `4=yellow`, `5=purple`, `6=white`), per-state `solid` or `blink` (1s on / 1s off) selection, and guards against reusing a color already assigned to a blink state.
+
 - **Default Status Mapping (Configurable in UCI):**
   - 🔵 **Blue (`solid`):** USB tethering online.
   - 🟢 **Green (`solid`):** Primary WAN online.
@@ -15,7 +15,7 @@ A lightweight, automated system service for JIDU AX6000 (6J01/6J11 family) Jio A
   - 🟣 **Purple (`blink`, 1s on / 1s off):** USB mass storage connected.
   - 🔴 **Red (`blink`, 1s on / 1s off):** WAN/USB link up, no internet.
   - 🔴 **Red (`solid`):** Neither WAN nor USB tethering connected.
-- **Synchronized Night Mode:** Turns off status LEDs during configured night mode window
+- **Night Mode:** Turns off status LEDs during configured night mode window
 
 ## Installation
 
