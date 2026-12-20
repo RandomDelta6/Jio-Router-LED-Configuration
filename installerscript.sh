@@ -196,28 +196,28 @@ NOINT_COLOR="red";    NOINT_MODE="blink"
 NONE_COLOR="red";     NONE_MODE="solid"
 
 if [ "$ROLE" = "ap" ]; then
-	MAIN_IP=$(ask_text "Main unit IP address to mirror LED status and night mode from" "192.168.1.1")
+	MAIN_IP=$(ask_text "Main unit IP address to mirror LED status from" "192.168.1.1")
 	BROADCAST_PORT=$(ask_text "Main unit UDP broadcast port" "$DEFAULT_PORT")
 	[ -z "$BROADCAST_PORT" ] && BROADCAST_PORT="$DEFAULT_PORT"
 	POLL_INTERVAL=$(ask_text "AP status timeout/poll fallback" "5")
 	echo "Night mode is mirrored from the main unit UDP broadcast."
 else
-	BROADCAST_PORT=$(ask_text "UDP port to broadcast LED status and night mode" "$DEFAULT_PORT")
+	BROADCAST_PORT=$(ask_text "UDP port to broadcast LED status" "$DEFAULT_PORT")
 	[ -z "$BROADCAST_PORT" ] && BROADCAST_PORT="$DEFAULT_PORT"
 	NIGHT_START=$(ask_hhmm "Night mode start time" "23:30")
 	NIGHT_END=$(ask_hhmm "Night mode end time" "05:30")
 	PING_TARGET=$(ask_text "Ping target IP" "1.1.1.1")
-	CHECK_INTERVAL=$(ask_text "Check interval" "5")
+	CHECK_INTERVAL=$(ask_text "Check interval in seconds" "5")
 
-	USB_MODE=$(ask_mode_fixed "USB tethering online mode" "solid")
-	USB_COLOR=$(ask_color_fixed "USB tethering online color" "blue" "$USB_MODE")
+	USB_MODE=$(ask_mode_fixed "USB tether online mode" "solid")
+	USB_COLOR=$(ask_color_fixed "USB tether online color" "blue" "$USB_MODE")
 	[ "$USB_MODE" = "blink" ] && mark_blink_color_used "$USB_COLOR"
 
 	WAN_MODE=$(ask_mode_fixed "WAN online mode" "solid")
 	WAN_COLOR=$(ask_color_fixed "WAN online color" "green" "$WAN_MODE")
 	[ "$WAN_MODE" = "blink" ] && mark_blink_color_used "$WAN_COLOR"
 
-	BOTH_MODE=$(ask_mode_fixed "Both WAN and USB online mode" "solid")
+	BOTH_MODE=$(ask_mode_fixed "Both WAN and USB tether online mode" "solid")
 	BOTH_COLOR=$(ask_color_fixed "Both WAN and USB online color" "cyan" "$BOTH_MODE")
 	[ "$BOTH_MODE" = "blink" ] && mark_blink_color_used "$BOTH_COLOR"
 
@@ -235,8 +235,7 @@ else
 fi
 
 if command -v apk >/dev/null 2>&1; then
-	echo "Updating apk index and installing dependencies..."
-	apk update || true
+	echo "Installing dependencies..."
 	if [ "$ROLE" = "main" ]; then
 		for p in kmod-usb-net kmod-usb-net-rndis kmod-usb-net-cdc-ether kmod-usb-storage kmod-usb-storage-uas block-mount socat; do
 			apk add "$p" >/dev/null 2>&1 || true
