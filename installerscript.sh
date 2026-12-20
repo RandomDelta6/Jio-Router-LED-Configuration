@@ -236,6 +236,7 @@ fi
 
 if command -v apk >/dev/null 2>&1; then
 	echo "Installing dependencies..."
+	apk update || true
 	if [ "$ROLE" = "main" ]; then
 		for p in kmod-usb-net kmod-usb-net-rndis kmod-usb-net-cdc-ether kmod-usb-storage kmod-usb-storage-uas block-mount socat; do
 			apk add "$p" >/dev/null 2>&1 || true
