@@ -210,13 +210,14 @@ if [ "$ROLE" = "ap" ]; then
 	POLL_INTERVAL=$(ask_text "AP status timeout/poll fallback" "5" "seconds, integer >= 1")
 	echo "Night mode is mirrored from the main unit UDP broadcast."
 else
-	BROADCAST_PORT=$(ask_text "UDP port to broadcast LED statusto Wifi APs" "$DEFAULT_PORT" "UDP port 1-65535)
+	BROADCAST_PORT=$(ask_text "UDP port to broadcast LED status and night mode" "$DEFAULT_PORT" "UDP port 1-65535; APs use this")
 	[ -z "$BROADCAST_PORT" ] && BROADCAST_PORT="$DEFAULT_PORT"
-	NIGHT_START=$(ask_hhmm "Night mode start time" "default 23:30")
-	NIGHT_END=$(ask_hhmm "Night mode end time" "default 05:30")
-	PING_TARGET=$(ask_text "Ping target IP" "default 1.1.1.1")
-	CHECK_INTERVAL=$(ask_text "Check interval" "default 5 seconds")
+	NIGHT_START=$(ask_hhmm "Night mode start time" "23:30")
+	NIGHT_END=$(ask_hhmm "Night mode end time" "05:30")
+	PING_TARGET=$(ask_text "Ping target IP" "1.1.1.1" "IPv4 address, e.g. 1.1.1.1")
+	CHECK_INTERVAL=$(ask_text "Check interval" "5" "seconds, integer >= 1")
 
+	echo "Configure colors (0=red 1=green 2=blue 3=cyan 4=yellow 5=purple 6=white) and mode (1s on / 1s off):"
 	USB_MODE=$(ask_mode_fixed "USB tethering online mode" "solid")
 	USB_COLOR=$(ask_color_fixed "USB tethering online color" "blue" "$USB_MODE")
 	[ "$USB_MODE" = "blink" ] && mark_blink_color_used "$USB_COLOR"
@@ -233,8 +234,8 @@ else
 	USBMS_COLOR=$(ask_color_fixed "USB mass storage connected color" "purple" "$USBMS_MODE")
 	[ "$USBMS_MODE" = "blink" ] && mark_blink_color_used "$USBMS_COLOR"
 
-	NOINT_MODE=$(ask_mode_fixed "WAN/USB tethering connected but no internet mode" "blink")
-	NOINT_COLOR=$(ask_color_fixed "WAN/USB tethering connected but no internet color" "red" "$NOINT_MODE")
+	NOINT_MODE=$(ask_mode_fixed "WAN/USB connected but no internet mode" "blink")
+	NOINT_COLOR=$(ask_color_fixed "WAN/USB connected but no internet color" "red" "$NOINT_MODE")
 	[ "$NOINT_MODE" = "blink" ] && mark_blink_color_used "$NOINT_COLOR"
 
 	NONE_MODE=$(ask_mode_fixed "No WAN / USB connected mode" "solid")
