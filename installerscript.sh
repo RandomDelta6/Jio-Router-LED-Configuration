@@ -1,4 +1,3 @@
-```sh
 #!/bin/sh
 set -u
 
@@ -9,64 +8,93 @@ BROADCASTER="/usr/bin/internet_led_broadcast.sh"
 BROADCASTER_INIT="/etc/init.d/internet_led_broadcast"
 HOTPLUG="/etc/hotplug.d/block/99-internet-led-usb"
 
+DEFAULT_PORT="19876"
+
 # Read interactive input from /dev/tty when available, strip CR and outer spaces.
-ask() {
-	prompt="$1"
-	default="$2"
-	printf "%s [%s]: " "$prompt" "$default" >&2
+read_tty() {
 	if [ -r /dev/tty ]; then
 		IFS= read -r ans </dev/tty || ans=""
 	else
 		ans=""
 	fi
-	ans=$(printf "%s" "$ans" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+	printf "%s" "$ans" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+}
+
+ask_text() {
+	prompt="$1"
+	default="$2"
+	printf "%s [%s]: " "$prompt" "$default" >&2
+	ans=$(read_tty)
 	[ -z "$ans" ] && printf "%s" "$default" || printf "%s" "$ans"
 }
 
-norm_color() {
-	c=$(printf "%s" "$1" | tr '[:upper:]' '[:lower:]')
-	case "$c" in
-		red|green|blue|cyan|yellow|purple|white|violet)
-			[ "$c" = "violet" ] && c="purple"
-			printf "%s" "$c"
-			return 0
-			;;
-		*)
-			return 1
-			;;
-	esac
-}
-
-ask_color() {
-	label="$1"
-	default="$2"
-	while true; do
-		val=$(ask "$label (red/green/blue/cyan/yellow/purple/white)" "$default")
-		if norm_color "$val"; then
-			return 0
+# Numbered menu where option 0 is always the default (and empty input selects 0).
+ask_menu_0() {
+	title="$1"
+	default_idx="$2"
+	shift 2
+	echo "$title" >&2
+	idx=0
+	for item in "$@"; do
+		if [ "$idx" -eq "$default_idx" ]; then
+			printf "  %d) %s (default)\n" "$idx" "$item" >&2
+		else
+			printf "  %d) %s\n" "$idx" "$item" >&2
 		fi
-		echo "Invalid color. Pick one of: red, green, blue, cyan, yellow, purple, white" >&2
+		idx=$((idx + 1))
 	done
-}
-
-ask_mode() {
-	label="$1"
-	default="$2"
+	count=$idx
 	while true; do
-		val=$(ask "$label (solid/blink)" "$default")
-		val=$(printf "%s" "$val" | tr '[:upper:]' '[:lower:]')
-		case "$val" in
-			solid|blink) printf "%s" "$val"; return 0 ;;
-			*) echo "Enter solid or blink." >&2 ;;
+		printf "Select [0]: " >&2
+		ans=$(read_tty)
+		[ -z "$ans" ] && { printf "%d" "$default_idx"; return 0; }
+		case "$ans" in
+			*[!0-9]*)
+				echo "Enter a number between 0 and $((count - 1))." >&2
+				;;
+			*)
+				if [ "$ans" -ge 0 ] && [ "$ans" -lt "$count" ]; then
+					printf "%d" "$ans"
+					return 0
+				fi
+				echo "Enter a number between 0 and $((count - 1))." >&2
+				;;
 		esac
 	done
+}
+
+ask_color_menu() {
+	label="$1"
+	default_color="$2"
+	colors="red green blue cyan yellow purple white"
+	# Put default_color at index 0 so option 0 is always the default.
+	ordered="$default_color"
+	for c in $colors; do
+		[ "$c" != "$default_color" ] && ordered="$ordered $c"
+	done
+	# shellcheck disable=SC2086
+	set -- $ordered
+	sel=$(ask_menu_0 "$label" 0 "$@")
+	eval "printf '%s' \"\${$((sel + 1))}\""
+}
+
+ask_mode_menu() {
+	label="$1"
+	default_mode="$2"
+	if [ "$default_mode" = "blink" ]; then
+		sel=$(ask_menu_0 "$label" 0 "blink" "solid")
+		[ "$sel" -eq 0 ] && printf "blink" || printf "solid"
+	else
+		sel=$(ask_menu_0 "$label" 0 "solid" "blink")
+		[ "$sel" -eq 0 ] && printf "solid" || printf "blink"
+	fi
 }
 
 ask_hhmm() {
 	label="$1"
 	default="$2"
 	while true; do
-		val=$(ask "$label (HH:MM, 24h)" "$default")
+		val=$(ask_text "$label (HH:MM, 24h)" "$default")
 		case "$val" in
 			[0-9][0-9]:[0-9][0-9])
 				h=${val%:*}
@@ -85,20 +113,16 @@ ask_hhmm() {
 
 echo "Starting Unified LED Script Installation..."
 
-# 1. Role selection
-ROLE="main"
-while true; do
-	r=$(ask "Configure as main device or wireless ap" "main")
-	r=$(printf "%s" "$r" | tr '[:upper:]' '[:lower:]')
-	case "$r" in
-		main|m) ROLE="main"; break ;;
-		ap|wireless|wireless_ap|w) ROLE="ap"; break ;;
-		*) echo "Enter main or ap." ;;
-	esac
-done
+# 1. Role selection (0 = main, 1 = ap)
+role_sel=$(ask_menu_0 "Configure device role:" 0 "main" "ap")
+if [ "$role_sel" -eq 1 ]; then
+	ROLE="ap"
+else
+	ROLE="main"
+fi
 
 MAIN_IP="192.168.1.1"
-BROADCAST_PORT="19876"
+BROADCAST_PORT="$DEFAULT_PORT"
 POLL_INTERVAL="5"
 NIGHT_START="23:30"
 NIGHT_END="05:30"
@@ -113,36 +137,38 @@ NOINT_COLOR="red";    NOINT_MODE="blink"
 NONE_COLOR="red";     NONE_MODE="solid"
 
 if [ "$ROLE" = "ap" ]; then
-	MAIN_IP=$(ask "Main unit IP address to mirror LED status from" "192.168.1.1")
-	BROADCAST_PORT=$(ask "Main unit UDP broadcast port" "19876")
-	POLL_INTERVAL=$(ask "AP status timeout/poll fallback (seconds)" "5")
+	MAIN_IP=$(ask_text "Main unit IP address to mirror LED status from" "192.168.1.1")
+	BROADCAST_PORT=$(ask_text "Main unit UDP broadcast port" "$DEFAULT_PORT")
+	[ -z "$BROADCAST_PORT" ] && BROADCAST_PORT="$DEFAULT_PORT"
+	POLL_INTERVAL=$(ask_text "AP status timeout/poll fallback (seconds)" "5")
 	NIGHT_START=$(ask_hhmm "AP local night mode start time" "23:30")
 	NIGHT_END=$(ask_hhmm "AP local night mode end time" "05:30")
 else
-	BROADCAST_PORT=$(ask "UDP port to broadcast LED status to APs" "19876")
+	BROADCAST_PORT=$(ask_text "UDP port to broadcast LED status to APs" "$DEFAULT_PORT")
+	[ -z "$BROADCAST_PORT" ] && BROADCAST_PORT="$DEFAULT_PORT"
 	NIGHT_START=$(ask_hhmm "Night mode start time" "23:30")
 	NIGHT_END=$(ask_hhmm "Night mode end time" "05:30")
-	PING_TARGET=$(ask "Ping target IP" "1.1.1.1")
-	CHECK_INTERVAL=$(ask "Check interval (seconds)" "5")
+	PING_TARGET=$(ask_text "Ping target IP" "1.1.1.1")
+	CHECK_INTERVAL=$(ask_text "Check interval (seconds)" "5")
 
 	echo "Configure colors and solid/blink (1s on / 1s off):"
-	USB_COLOR=$(ask_color "USB tethering online color" "blue")
-	USB_MODE=$(ask_mode "USB tethering online mode" "solid")
+	USB_COLOR=$(ask_color_menu "USB tethering online color" "blue")
+	USB_MODE=$(ask_mode_menu "USB tethering online mode" "solid")
 
-	WAN_COLOR=$(ask_color "WAN online color" "green")
-	WAN_MODE=$(ask_mode "WAN online mode" "solid")
+	WAN_COLOR=$(ask_color_menu "WAN online color" "green")
+	WAN_MODE=$(ask_mode_menu "WAN online mode" "solid")
 
-	BOTH_COLOR=$(ask_color "Both WAN and USB online color" "cyan")
-	BOTH_MODE=$(ask_mode "Both WAN and USB online mode" "solid")
+	BOTH_COLOR=$(ask_color_menu "Both WAN and USB online color" "cyan")
+	BOTH_MODE=$(ask_mode_menu "Both WAN and USB online mode" "solid")
 
-	USBMS_COLOR=$(ask_color "USB mass storage connected color" "purple")
-	USBMS_MODE=$(ask_mode "USB mass storage connected mode" "blink")
+	USBMS_COLOR=$(ask_color_menu "USB mass storage connected color" "purple")
+	USBMS_MODE=$(ask_mode_menu "USB mass storage connected mode" "blink")
 
-	NOINT_COLOR=$(ask_color "WAN/USB connected but no internet color" "red")
-	NOINT_MODE=$(ask_mode "WAN/USB connected but no internet mode" "blink")
+	NOINT_COLOR=$(ask_color_menu "WAN/USB connected but no internet color" "red")
+	NOINT_MODE=$(ask_mode_menu "WAN/USB connected but no internet mode" "blink")
 
-	NONE_COLOR=$(ask_color "No WAN / USB connected color" "red")
-	NONE_MODE=$(ask_mode "No WAN / USB connected mode" "solid")
+	NONE_COLOR=$(ask_color_menu "No WAN / USB connected color" "red")
+	NONE_MODE=$(ask_mode_menu "No WAN / USB connected mode" "solid")
 fi
 
 # 2. Install packages via apk (OpenWrt 25.12+)
@@ -226,11 +252,13 @@ RED_LED="/sys/class/leds/red:status"
 GREEN_LED="/sys/class/leds/green:status"
 BLUE_LED="/sys/class/leds/blue:status"
 STATE_FILE="/tmp/internet_led_state"
+DEFAULT_PORT="19876"
 
 load_cfg() {
 	ROLE=$(uci -q get internet_led.main.role || echo "main")
 	MAIN_IP=$(uci -q get internet_led.main.main_ip || echo "192.168.1.1")
-	BROADCAST_PORT=$(uci -q get internet_led.main.broadcast_port || echo "19876")
+	BROADCAST_PORT=$(uci -q get internet_led.main.broadcast_port || echo "$DEFAULT_PORT")
+	[ -z "$BROADCAST_PORT" ] && BROADCAST_PORT="$DEFAULT_PORT"
 	POLL_INTERVAL=$(uci -q get internet_led.main.poll_interval || echo "5")
 	PING_TARGET=$(uci -q get internet_led.main.ping_target || echo "1.1.1.1")
 	CHECK_INTERVAL=$(uci -q get internet_led.main.check_interval || echo "5")
@@ -405,17 +433,19 @@ chmod +x "$MON"
 
 # 6. UDP broadcast daemon for main device
 if [ "$ROLE" = "main" ]; then
-	cat << 'EOF' > "$BROADCASTER"
+	cat << EOF > "$BROADCASTER"
 #!/bin/sh
 STATE_FILE="/tmp/internet_led_state"
-PORT=$(uci -q get internet_led.main.broadcast_port || echo "19876")
-BCAST=$(ip -4 addr show br-lan 2>/dev/null | awk '/inet / {print $4}' | head -n1)
-[ -z "$BCAST" ] && BCAST="255.255.255.255"
+DEFAULT_PORT="$DEFAULT_PORT"
+PORT=\$(uci -q get internet_led.main.broadcast_port || echo "\$DEFAULT_PORT")
+[ -z "\$PORT" ] && PORT="\$DEFAULT_PORT"
+BCAST=\$(ip -4 addr show br-lan 2>/dev/null | awk '/inet / {print \$4}' | head -n1)
+[ -z "\$BCAST" ] && BCAST="255.255.255.255"
 
 while true; do
-	if [ -f "$STATE_FILE" ] && command -v socat >/dev/null 2>&1; then
-		msg=$(cat "$STATE_FILE" 2>/dev/null)
-		[ -n "$msg" ] && printf "%s\n" "$msg" | socat -u STDIN "UDP-DATAGRAM:${BCAST}:${PORT},broadcast" 2>/dev/null || true
+	if [ -f "\$STATE_FILE" ] && command -v socat >/dev/null 2>&1; then
+		msg=\$(cat "\$STATE_FILE" 2>/dev/null)
+		[ -n "\$msg" ] && printf "%s\n" "\$msg" | socat -u STDIN "UDP-DATAGRAM:\${BCAST}:\${PORT},broadcast" 2>/dev/null || true
 	fi
 	sleep 1
 done
@@ -460,5 +490,4 @@ chmod +x "$INIT"
 "$INIT" enable
 "$INIT" restart
 
-echo "Installation complete! Role: $ROLE"
-```
+echo "Installation complete! Role: $ROLE (port: $BROADCAST_PORT)"
