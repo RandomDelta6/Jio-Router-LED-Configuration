@@ -24,3 +24,13 @@ Openwrt 25.12+ expected. Run the following command in your OpenWrt SSH terminal 
 ```sh
 wget -qO- '[https://raw.githubusercontent.com/RandomDelta6/Jio-Router-LED-Configuration/refs/heads/main/installerscript.sh](https://raw.githubusercontent.com/RandomDelta6/Jio-Router-LED-Configuration/refs/heads/main/installerscript.sh)' | sh
 ```
+
+Alternately, you can run the following
+```sh
+wget -O /tmp/installerscript.sh 'https://raw.githubusercontent.com/RandomDelta6/Jio-Router-LED-Configuration/refs/heads/main/installerscript.sh'
+
+sh -n /tmp/installerscript.sh && sh /tmp/installerscript.sh
+
+```
+
+
