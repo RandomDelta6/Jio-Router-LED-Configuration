@@ -6,7 +6,6 @@ MON="/usr/bin/internet_led.sh"
 INIT="/etc/init.d/internet_led"
 BROADCASTER="/usr/bin/internet_led_broadcast.sh"
 BROADCASTER_INIT="/etc/init.d/internet_led_broadcast"
-HOTPLUG="/etc/hotplug.d/block/99-internet-led-usb"
 
 DEFAULT_PORT="19876"
 USED_BLINK_COLORS=""
@@ -188,42 +187,37 @@ NIGHT_END="05:30"
 PING_TARGET="1.1.1.1"
 CHECK_INTERVAL="5"
 
-USB_COLOR="blue";     USB_MODE="solid"
-WAN_COLOR="green";    WAN_MODE="solid"
-BOTH_COLOR="cyan";    BOTH_MODE="solid"
-USBMS_COLOR="purple"; USBMS_MODE="blink"
-NOINT_COLOR="red";    NOINT_MODE="blink"
-NONE_COLOR="red";     NONE_MODE="solid"
+USB_COLOR="blue";  USB_MODE="solid"
+WAN_COLOR="green"; WAN_MODE="solid"
+BOTH_COLOR="cyan"; BOTH_MODE="solid"
+NOINT_COLOR="red"; NOINT_MODE="blink"
+NONE_COLOR="red";  NONE_MODE="solid"
 
 if [ "$ROLE" = "ap" ]; then
-	MAIN_IP=$(ask_text "Main unit IP address to mirror LED status from" "192.168.1.1")
+	MAIN_IP=$(ask_text "Main unit IP address to mirror LED status and night mode from" "192.168.1.1")
 	BROADCAST_PORT=$(ask_text "Main unit UDP broadcast port" "$DEFAULT_PORT")
 	[ -z "$BROADCAST_PORT" ] && BROADCAST_PORT="$DEFAULT_PORT"
 	POLL_INTERVAL=$(ask_text "AP status timeout/poll fallback" "5")
 	echo "Night mode is mirrored from the main unit UDP broadcast."
 else
-	BROADCAST_PORT=$(ask_text "UDP port to broadcast LED status" "$DEFAULT_PORT")
+	BROADCAST_PORT=$(ask_text "UDP port to broadcast LED status and night mode" "$DEFAULT_PORT")
 	[ -z "$BROADCAST_PORT" ] && BROADCAST_PORT="$DEFAULT_PORT"
 	NIGHT_START=$(ask_hhmm "Night mode start time" "23:30")
 	NIGHT_END=$(ask_hhmm "Night mode end time" "05:30")
 	PING_TARGET=$(ask_text "Ping target IP" "1.1.1.1")
-	CHECK_INTERVAL=$(ask_text "Check interval in seconds" "5")
+	CHECK_INTERVAL=$(ask_text "Check interval" "5")
 
-	USB_MODE=$(ask_mode_fixed "USB tether online mode" "solid")
-	USB_COLOR=$(ask_color_fixed "USB tether online color" "blue" "$USB_MODE")
+	USB_MODE=$(ask_mode_fixed "USB tethering online mode" "solid")
+	USB_COLOR=$(ask_color_fixed "USB tethering online color" "blue" "$USB_MODE")
 	[ "$USB_MODE" = "blink" ] && mark_blink_color_used "$USB_COLOR"
 
 	WAN_MODE=$(ask_mode_fixed "WAN online mode" "solid")
 	WAN_COLOR=$(ask_color_fixed "WAN online color" "green" "$WAN_MODE")
 	[ "$WAN_MODE" = "blink" ] && mark_blink_color_used "$WAN_COLOR"
 
-	BOTH_MODE=$(ask_mode_fixed "Both WAN and USB tether online mode" "solid")
+	BOTH_MODE=$(ask_mode_fixed "Both WAN and USB online mode" "solid")
 	BOTH_COLOR=$(ask_color_fixed "Both WAN and USB online color" "cyan" "$BOTH_MODE")
 	[ "$BOTH_MODE" = "blink" ] && mark_blink_color_used "$BOTH_COLOR"
-
-	USBMS_MODE=$(ask_mode_fixed "USB mass storage connected mode" "blink")
-	USBMS_COLOR=$(ask_color_fixed "USB mass storage connected color" "purple" "$USBMS_MODE")
-	[ "$USBMS_MODE" = "blink" ] && mark_blink_color_used "$USBMS_COLOR"
 
 	NOINT_MODE=$(ask_mode_fixed "WAN/USB connected but no internet mode" "blink")
 	NOINT_COLOR=$(ask_color_fixed "WAN/USB connected but no internet color" "red" "$NOINT_MODE")
@@ -235,10 +229,10 @@ else
 fi
 
 if command -v apk >/dev/null 2>&1; then
-	echo "Installing dependencies..."
+	echo "Updating apk index and installing dependencies..."
 	apk update || true
 	if [ "$ROLE" = "main" ]; then
-		for p in kmod-usb-net kmod-usb-net-rndis kmod-usb-net-cdc-ether kmod-usb-storage kmod-usb-storage-uas block-mount socat; do
+		for p in kmod-usb-net kmod-usb-net-rndis kmod-usb-net-cdc-ether socat; do
 			apk add "$p" >/dev/null 2>&1 || true
 		done
 	else
@@ -272,10 +266,6 @@ config state 'both_online'
 	option color '$BOTH_COLOR'
 	option mode '$BOTH_MODE'
 
-config state 'usb_storage'
-	option color '$USBMS_COLOR'
-	option mode '$USBMS_MODE'
-
 config state 'no_internet'
 	option color '$NOINT_COLOR'
 	option mode '$NOINT_MODE'
@@ -285,23 +275,7 @@ config state 'disconnected'
 	option mode '$NONE_MODE'
 EOF
 
-if [ "$ROLE" = "main" ]; then
-	mkdir -p /etc/hotplug.d/block
-	cat << 'EOF' > "$HOTPLUG"
-#!/bin/sh
-[ "$DEVTYPE" = "disk" ] || exit 0
-case "$ACTION" in
-	add)
-		echo "$DEVNAME" > /tmp/usb_storage_active
-		touch /tmp/usb_storage_blink
-		;;
-	remove)
-		rm -f /tmp/usb_storage_active /tmp/usb_storage_blink
-		;;
-esac
-EOF
-	chmod +x "$HOTPLUG"
-fi
+rm -f /etc/hotplug.d/block/99-internet-led-usb /tmp/usb_storage_active /tmp/usb_storage_blink
 
 echo "Writing monitoring script to $MON..."
 cat << 'EOF' > "$MON"
@@ -330,8 +304,6 @@ load_cfg() {
 	WAN_MODE=$(uci -q get internet_led.wan_online.mode || echo "solid")
 	BOTH_COLOR=$(uci -q get internet_led.both_online.color || echo "cyan")
 	BOTH_MODE=$(uci -q get internet_led.both_online.mode || echo "solid")
-	USBMS_COLOR=$(uci -q get internet_led.usb_storage.color || echo "purple")
-	USBMS_MODE=$(uci -q get internet_led.usb_storage.mode || echo "blink")
 	NOINT_COLOR=$(uci -q get internet_led.no_internet.color || echo "red")
 	NOINT_MODE=$(uci -q get internet_led.no_internet.mode || echo "blink")
 	NONE_COLOR=$(uci -q get internet_led.disconnected.color || echo "red")
@@ -397,17 +369,6 @@ is_night() {
 	else
 		[ "$now_m" -ge "$s_m" ] && [ "$now_m" -lt "$e_m" ] && return 0
 	fi
-	return 1
-}
-
-has_usb_storage() {
-	[ -f /tmp/usb_storage_active ] && return 0
-	for dev in /sys/block/sd*; do
-		[ -e "$dev" ] || continue
-		case "$(readlink -f "$dev" 2>/dev/null)" in
-			*usb*) return 0 ;;
-		esac
-	done
 	return 1
 }
 
@@ -487,12 +448,6 @@ while true; do
 		BG_COLOR="$NOINT_COLOR"; BG_MODE="$NOINT_MODE"
 	else
 		BG_COLOR="$NONE_COLOR"; BG_MODE="$NONE_MODE"
-	fi
-
-	if has_usb_storage; then
-		publish_state "$USBMS_COLOR" "$USBMS_MODE" "0" "$BG_COLOR" "$BG_MODE"
-		run_state_output "$USBMS_COLOR" "$USBMS_MODE" "$BG_COLOR" "$BG_MODE"
-		continue
 	fi
 
 	publish_state "$BG_COLOR" "$BG_MODE" "0" "off" "solid"
