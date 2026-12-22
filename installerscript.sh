@@ -6,7 +6,6 @@ MON="/usr/bin/internet_led.sh"
 INIT="/etc/init.d/internet_led"
 BROADCASTER="/usr/bin/internet_led_broadcast.sh"
 BROADCASTER_INIT="/etc/init.d/internet_led_broadcast"
-HOTPLUG="/etc/hotplug.d/block/99-internet-led-usb"
 
 DEFAULT_PORT="19876"
 USED_BLINK_COLORS=""
@@ -115,28 +114,3 @@ ask_color_fixed() {
 			tag="$tag [already used in blink]"
 		fi
 		printf "  %d) %s%s\n" "$i" "$color_name" "$tag" >&2
-		i=$((i + 1))
-	done
-	while true; do
-		printf "Select [%s]: " "$def_idx" >&2
-		ans=$(read_tty)
-		[ -z "$ans" ] && sel="$def_idx" \vert{}\vert{} sel="$ans"
-		case "$sel" in
-			[0-6])
-				chosen=$(idx_to_color "$sel")
-				if [ "$mode_hint" = "blink" ] && is_blink_color_used "$chosen"; then
-					echo "Color '$chosen' is already used for a blink mode. Choose another." >&2
-					continue
-				fi
-				printf "%s" "$chosen"
-				return 0
-				;;
-			*)
-				echo "Enter a number from 0 to 6." >&2
-				;;
-		esac
-	done
-}
-
-ask_mode_fixed() {
-	label="$1"
